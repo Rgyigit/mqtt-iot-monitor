@@ -1,0 +1,15 @@
+# Compiled files
+*.o
+*.exe
+*.out
+iot_monitor
+build/
+
+*.log
+
+.vscode/
+
+__pycache__/
+.venv/
+
+.env
