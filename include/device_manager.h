@@ -1,3 +1,4 @@
+
 #ifndef DEVICE_MANAGER_H
 #define DEVICE_MANAGER_H
 
@@ -5,16 +6,18 @@
 #include <stddef.h>
 #include "telemetry.h"
 
-#define MAX_DEVICES 100
+#define INITIAL_CAPACITY 4
 
 typedef struct {
-    Telemetry devices[MAX_DEVICES];
+    Telemetry *devices;
     size_t count;
+    size_t capacity;
 } DeviceManager;
 
 void device_manager_init(DeviceManager *manager);
 
-bool device_manager_update(DeviceManager *manager,
-                           const Telemetry *data);
+bool device_manager_update(DeviceManager *manager, const Telemetry *data);
+
+void device_manager_free(DeviceManager *manager);
 
 #endif
