@@ -12,4 +12,7 @@ build/
 __pycache__/
 .venv/
 
+unit_tests
+unit_tests.exe
+
 .env
