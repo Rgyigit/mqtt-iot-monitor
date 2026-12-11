@@ -8,14 +8,25 @@ SOURCES = src/main.c src/device_manager.c src/telemetry.c src/alerts.c \
           src/thresholds.c src/display.c src/logger.c src/keyboard.c
 HEADERS = $(wildcard include/*.h)
 
-.PHONY: all clean deps
+.PHONY: all clean deps test
 all: $(TARGET)
 
 $(TARGET): $(SOURCES) $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SOURCES) $(LDFLAGS) -o $@ $(LDLIBS)
 
+TEST_TARGET = unit_tests
+TEST_SOURCES = $(wildcard tests/*.c)
+TEST_MODULES = src/alerts.c src/device_manager.c src/telemetry.c \
+               src/thresholds.c src/logger.c src/display.c
+
+$(TEST_TARGET): $(TEST_SOURCES) $(TEST_MODULES) $(HEADERS) $(wildcard tests/*.h)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(TEST_SOURCES) $(TEST_MODULES) $(LDFLAGS) -o $@ $(LDLIBS)
+
+test: $(TEST_TARGET)
+	./$(TEST_TARGET)
+
 clean:
-	rm -f $(TARGET)
+	rm -f $(TARGET) $(TEST_TARGET)
 
 deps:
 	sudo apt-get update

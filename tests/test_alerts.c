@@ -1,161 +1,47 @@
-
-#include <assert.h>
-#include <stdio.h>
-#include <string.h>
+#include "test_common.h"
 #include "alerts.h"
 
-static void test_no_alert(void)
+static bool one_alert(Telemetry data, Thresholds thresholds,
+                      const char *type, double value)
 {
-    Telemetry data = {
-        .temperature = 25.0,
-        .humidity = 60.0,
-        .battery = 85.0
-    };
-
     Alert alerts[MAX_ALERTS];
-    size_t count = alerts_check(&data, alerts);
-
-    assert(count == 0);
-
-    printf("[PASS] No alert\n");
+    return alerts_check(&data, &thresholds, alerts) == 1 &&
+           strcmp(alerts[0].type, type) == 0 && alerts[0].value == value;
 }
 
-static void test_high_temperature(void)
+void test_alerts(void)
 {
-    Telemetry data = {
-        .temperature = 35.0,
-        .humidity = 60.0,
-        .battery = 85.0
-    };
-
-    Alert alerts[MAX_ALERTS];
-    size_t count = alerts_check(&data, alerts);
-
-    assert(count == 1);
-    assert(strcmp(alerts[0].type, "HIGH_TEMPERATURE") == 0);
-    assert(alerts[0].value == 35.0);
-
-    printf("[PASS] High temperature\n");
-}
-
-static void test_high_humidity(void)
-{
-    Telemetry data = {
-        .temperature = 25.0,
-        .humidity = 85.0,
-        .battery = 85.0
-    };
-
-    Alert alerts[MAX_ALERTS];
-    size_t count = alerts_check(&data, alerts);
-
-    assert(count == 1);
-    assert(strcmp(alerts[0].type, "HIGH_HUMIDITY") == 0);
-    assert(alerts[0].value == 85.0);
-
-    printf("[PASS] High humidity\n");
-}
-
-static void test_low_battery(void)
-{
-    Telemetry data = {
-        .temperature = 25.0,
-        .humidity = 60.0,
-        .battery = 15.0
-    };
-
-    Alert alerts[MAX_ALERTS];
-    size_t count = alerts_check(&data, alerts);
-
-    assert(count == 1);
-    assert(strcmp(alerts[0].type, "LOW_BATTERY") == 0);
-    assert(alerts[0].value == 15.0);
-
-    printf("[PASS] Low battery\n");
-}
-
-static void test_multiple_alerts(void)
-{
-    Telemetry data = {
-        .temperature = 35.0,
-        .humidity = 85.0,
-        .battery = 15.0
-    };
-
-    Alert alerts[MAX_ALERTS];
-    size_t count = alerts_check(&data, alerts);
-
-    assert(count == 3);
-
-    assert(strcmp(alerts[0].type, "HIGH_TEMPERATURE") == 0);
-    assert(strcmp(alerts[1].type, "HIGH_HUMIDITY") == 0);
-    assert(strcmp(alerts[2].type, "LOW_BATTERY") == 0);
-
-    assert(alerts[0].value == 35.0);
-    assert(alerts[1].value == 85.0);
-    assert(alerts[2].value == 15.0);
-
-    printf("[PASS] Multiple alerts\n");
-}
-
-static void test_threshold_boundaries(void)
-{
-    Telemetry data = {
-        .temperature = 30.0,
-        .humidity = 80.0,
-        .battery = 20.0
-    };
-
-    Alert alerts[MAX_ALERTS];
-    size_t count = alerts_check(&data, alerts);
-
-    assert(count == 0);
-
-    printf("[PASS] Exact threshold boundaries\n");
-}
-
-static void test_near_safe_thresholds(void)
-{
-    Telemetry data = {
-        .temperature = 29.9,
-        .humidity = 79.9,
-        .battery = 20.1
-    };
-
-    Alert alerts[MAX_ALERTS];
-    size_t count = alerts_check(&data, alerts);
-
-    assert(count == 0);
-
-    printf("[PASS] Near thresholds - safe values\n");
-}
-
-static void test_near_unsafe_thresholds(void)
-{
-    Telemetry data = {
-        .temperature = 30.1,
-        .humidity = 80.1,
-        .battery = 19.9
-    };
-
-    Alert alerts[MAX_ALERTS];
-    size_t count = alerts_check(&data, alerts);
-
-    assert(count == 3);
-
-    printf("[PASS] Near thresholds - unsafe values\n");
-}
-
-void run_alert_tests(void)
-{
-    printf("\n--- Alert Tests ---\n");
-
-    test_no_alert();
-    test_high_temperature();
-    test_high_humidity();
-    test_low_battery();
-    test_multiple_alerts();
-    test_threshold_boundaries();
-    test_near_safe_thresholds();
-    test_near_unsafe_thresholds();
+    puts("\n--- Alert Tests ---");
+    Thresholds t = thresholds_defaults();
+    Telemetry d = sample_telemetry();
+    Alert a[MAX_ALERTS];
+    CHECK("No alert", alerts_check(&d, &t, a) == 0);
+    d.temperature = 35;
+    CHECK("High temperature", one_alert(d, t, "HIGH_TEMPERATURE", 35));
+    d = sample_telemetry(); d.humidity = 85;
+    CHECK("High humidity", one_alert(d, t, "HIGH_HUMIDITY", 85));
+    d = sample_telemetry(); d.battery = 15;
+    CHECK("Low battery", one_alert(d, t, "LOW_BATTERY", 15));
+    d.temperature = 35; d.humidity = 85;
+    CHECK("Multiple alerts", alerts_check(&d, &t, a) == 3 &&
+          strcmp(a[0].type, "HIGH_TEMPERATURE") == 0 &&
+          strcmp(a[1].type, "HIGH_HUMIDITY") == 0 &&
+          strcmp(a[2].type, "LOW_BATTERY") == 0);
+    d.temperature = 30; d.humidity = 80; d.battery = 20;
+    CHECK("Exact threshold boundaries", alerts_check(&d, &t, a) == 0);
+    d.temperature = 29.99; d.humidity = 79.99; d.battery = 20.01;
+    CHECK("Near thresholds - safe values", alerts_check(&d, &t, a) == 0);
+    d.temperature = 30.01; d.humidity = 80.01; d.battery = 19.99;
+    CHECK("Near thresholds - unsafe values", alerts_check(&d, &t, a) == 3);
+    t = (Thresholds){40, 90, 10};
+    d.temperature = 34.8; d.humidity = 85; d.battery = 15;
+    CHECK("Custom thresholds suppress alerts", alerts_check(&d, &t, a) == 0);
+    d.temperature = 41;
+    CHECK("Custom temperature threshold", one_alert(d, t, "HIGH_TEMPERATURE", 41));
+    d.temperature = 40; d.humidity = 91;
+    CHECK("Custom humidity threshold", one_alert(d, t, "HIGH_HUMIDITY", 91));
+    d.humidity = 90; d.battery = 9;
+    CHECK("Custom battery threshold", one_alert(d, t, "LOW_BATTERY", 9));
+    d.battery = 10;
+    CHECK("Custom threshold boundaries", alerts_check(&d, &t, a) == 0);
 }

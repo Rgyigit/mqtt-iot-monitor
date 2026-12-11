@@ -1,18 +1,22 @@
-#include <stdio.h>
+#include "test_common.h"
 
-void run_alert_tests(void);
-void run_device_manager_tests(void);
-void run_telemetry_tests(void);
+static unsigned passed, failed;
+
+void test_check(const char *name, bool result)
+{
+    printf("[%s] %s\n", result ? "PASS" : "FAIL", name);
+    if (result) ++passed;
+    else ++failed;
+}
 
 int main(void)
 {
-    printf("=== Running Unit Tests ===\n");
-
-    run_alert_tests();
-    run_device_manager_tests();
-    run_telemetry_tests();
-
-    printf("\nAll unit tests passed.\n");
-
-    return 0;
+    puts("=== Running Unit Tests ===");
+    test_alerts();
+    test_device_manager();
+    test_telemetry();
+    test_thresholds();
+    test_logger();
+    printf("\nTotal: %u | Passed: %u | Failed: %u\n", passed + failed, passed, failed);
+    return failed == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

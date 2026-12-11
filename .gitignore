@@ -16,4 +16,8 @@ venv/
 unit_tests
 unit_tests.exe
 
+/iot_monitor
+/unit_tests
+.log
+
 .env
