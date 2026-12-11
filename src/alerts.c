@@ -1,28 +1,24 @@
 #include "alerts.h"
 
-size_t alerts_check(const Telemetry *data, Alert alerts[MAX_ALERTS])
+size_t alerts_check(const Telemetry *data, const Thresholds *thresholds, Alert alerts[MAX_ALERTS])
 {
+    if (data == NULL || thresholds == NULL || alerts == NULL)
+    {
+        return 0;
+    }
+
     size_t count = 0;
-
-    if(data->temperature > TEMPERATURE_THRESHOLD)
+    if (data->temperature > thresholds->temperature_max)
     {
-        alerts[count].type = "HIGH_TEMPERATURE";
-        alerts[count].value = data->temperature;
-        count++;
+        alerts[count++] = (Alert){"HIGH_TEMPERATURE", data->temperature};
     }
-    
-    if(data->humidity > HUMIDITY_THRESHOLD)
+    if (data->humidity > thresholds->humidity_max)
     {
-        alerts[count].type = "HIGH_HUMIDITY";
-        alerts[count].value = data->humidity;
-        count++;
+        alerts[count++] = (Alert){"HIGH_HUMIDITY", data->humidity};
     }
-
-    if(data->battery < BATTERY_THRESHOLD)
+    if (data->battery < thresholds->battery_min)
     {
-        alerts[count].type = "LOW_BATTERY";
-        alerts[count].value = data->battery;
-        count++;
+        alerts[count++] = (Alert){"LOW_BATTERY", data->battery};
     }
 
     return count;

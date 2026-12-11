@@ -3,12 +3,9 @@
 
 #include <stddef.h>
 #include "telemetry.h"
+#include "thresholds.h"
 
 #define MAX_ALERTS 3
-
-#define TEMPERATURE_THRESHOLD 30.0
-#define HUMIDITY_THRESHOLD 80.0
-#define BATTERY_THRESHOLD 20.0
 
 typedef struct
 {
@@ -17,6 +14,6 @@ typedef struct
 }Alert;
 
 
-size_t alerts_check(const Telemetry *data, Alert alerts[MAX_ALERTS]);
+size_t alerts_check(const Telemetry *data, const Thresholds *thresholds, Alert alerts[MAX_ALERTS]);
 
 #endif

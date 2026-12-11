@@ -3,100 +3,145 @@
 #include <string.h>
 #include <math.h>
 
-bool telemetry_parse(const char *payload, size_t payload_length, Telemetry *data)
+static bool parse_fail(const char **error, const char *message)
 {
-    if(payload == NULL ||
-        data == NULL || 
-        payload_length == 0 )
-    {   
+    if (error != NULL)
+    {
+        *error = message;
+    }
+    
+    return false;
+}
+
+static bool is_valid_device_id(const char *id)
+{
+    if (id == NULL || id[0] == '\0') {
         return false;
     }
 
+    for (size_t i = 0; id[i] != '\0'; i++)
+    {
+        char c = id[i];
+
+        if (!((c >= 'A' && c <= 'Z') ||
+              (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') ||
+              c == '_' || c == '-')) 
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static bool contains_escaped_nul(const char *payload, size_t length)
+{
+    const char pattern[] = "\\u0000";
+    const size_t n = sizeof(pattern) - 1;
+    if (length < n) {
+        return false;
+    }
+    for (size_t i = 0; i <= length - n; ++i) {
+        if (memcmp(payload + i, pattern, n) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool only_json_whitespace(const char *p, const char *end)
+{
+    for (; p < end; ++p) {
+        if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+            return false;
+        }
+    }
+    return true;
+}
+
+static const char *validate_fields(const cJSON *root, Telemetry *parsed)
+{
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(root, "device_id");
+    const cJSON *temperature = cJSON_GetObjectItemCaseSensitive(root, "temperature");
+    const cJSON *humidity = cJSON_GetObjectItemCaseSensitive(root, "humidity");
+    const cJSON *battery = cJSON_GetObjectItemCaseSensitive(root, "battery");
+    const cJSON *timestamp = cJSON_GetObjectItemCaseSensitive(root, "timestamp");
+
+    if (id == NULL) return "Missing field: device_id";
+    if (!cJSON_IsString(id) || id->valuestring == NULL) return "Invalid type: device_id";
+    if (strlen(id->valuestring) >= sizeof(parsed->device_id)) return "Device ID too long";
+    if (!is_valid_device_id(id->valuestring)) return "Invalid device ID";
+
+    if (temperature == NULL) return "Missing field: temperature";
+    if (!cJSON_IsNumber(temperature)) return "Invalid type: temperature";
+    if (!isfinite(temperature->valuedouble)) return "Temperature out of range";
+
+    if (humidity == NULL) return "Missing field: humidity";
+    if (!cJSON_IsNumber(humidity)) return "Invalid type: humidity";
+    if (!isfinite(humidity->valuedouble) || humidity->valuedouble < 0.0 || humidity->valuedouble > 100.0) return "Humidity out of range";
+
+    if (battery == NULL) return "Missing field: battery";
+    if (!cJSON_IsNumber(battery)) return "Invalid type: battery";
+    if (!isfinite(battery->valuedouble) || battery->valuedouble < 0.0 || battery->valuedouble > 100.0) return "Battery out of range";
+
+    if (timestamp == NULL) return "Missing field: timestamp";
+    if (!cJSON_IsNumber(timestamp)) return "Invalid type: timestamp";
+    double ts = timestamp->valuedouble;
+    if (!isfinite(ts) || ts < 0.0 || ts > 9007199254740991.0 || trunc(ts) != ts) return "Timestamp out of range or not an integer";
+
+    memcpy(parsed->device_id, id->valuestring, strlen(id->valuestring) + 1);
+    parsed->temperature = temperature->valuedouble;
+    parsed->humidity = humidity->valuedouble;
+    parsed->battery = battery->valuedouble;
+    parsed->timestamp = (int64_t)ts;
+    return NULL;
+}
+
+bool telemetry_parse(const char *payload, size_t payload_length, Telemetry *data, const char **error)
+{
+    if (error != NULL)
+    {
+        *error = NULL;
+    }
+    if (payload == NULL || data == NULL || payload_length == 0)
+    {
+        return parse_fail(error, "Invalid payload or output pointer");
+    }
+    if (memchr(payload, '\0', payload_length) != NULL)
+    {
+        return parse_fail(error, "Payload contains NUL byte");
+    }
+    if (contains_escaped_nul(payload, payload_length))
+    {
+        return parse_fail(error, "Payload contains escaped NUL");
+    }
 
     const char *parse_end = NULL;
-
     cJSON *root = cJSON_ParseWithLengthOpts(payload, payload_length, &parse_end, 0);
-
     if (root == NULL)
     {
-        return false;
+        return parse_fail(error, "Invalid JSON syntax");
     }
-    bool valid = false;
-
-    while (parse_end < payload + payload_length && strchr(" \t\r\n", *parse_end)!= NULL)
+    if (parse_end == NULL || !only_json_whitespace(parse_end, payload + payload_length))
     {
-        parse_end ++;
+        cJSON_Delete(root);
+        return parse_fail(error, "Unexpected data after JSON");
     }
-    
-    if (parse_end != payload + payload_length || !cJSON_IsObject(root))
+    if (!cJSON_IsObject(root))
     {
-        goto cleanup;
+        cJSON_Delete(root);
+        return parse_fail(error, "JSON root must be an object");
     }
 
-    cJSON *id  = cJSON_GetObjectItemCaseSensitive(root, "device_id");
-    cJSON *temperature  = cJSON_GetObjectItemCaseSensitive(root, "temperature");
-    cJSON *humidity  = cJSON_GetObjectItemCaseSensitive(root, "humidity");
-    cJSON *battery  = cJSON_GetObjectItemCaseSensitive(root, "battery");
-    cJSON *timestamp  = cJSON_GetObjectItemCaseSensitive(root, "timestamp");
-
-     // Validate types
-    if (!cJSON_IsString(id) ||
-        !cJSON_IsNumber(temperature) ||
-        !cJSON_IsNumber(humidity) ||
-        !cJSON_IsNumber(battery) ||
-        !cJSON_IsNumber(timestamp))
-    {
-        goto cleanup;
-    }
-    
-    // Validate device ID
-    if (id->valuestring == NULL ||
-        strlen(id->valuestring) == 0 ||
-        strlen(id->valuestring) >= DEVICE_ID_MAX_LENGTH ||
-        strpbrk(id->valuestring, "/+#") != NULL)
-    {
-        goto cleanup;
-    }
-
-    // Validate numerical values
-    if (!isfinite(temperature->valuedouble) ||
-        !isfinite(humidity->valuedouble) ||
-        !isfinite(battery->valuedouble) ||
-        !isfinite(timestamp->valuedouble))
-    {
-        goto cleanup;
-    }
-
-    // Validate percentage ranges
-    if (humidity->valuedouble < 0 ||
-        humidity->valuedouble > 100 ||
-        battery->valuedouble < 0 ||
-        battery->valuedouble > 100)
-    {
-        goto cleanup;
-    }
-
-    // Validate Unix timestamp
-    double ts = timestamp->valuedouble;
-
-    if (ts < 0 ||
-        ts > 9007199254740991.0 ||
-        ts != floor(ts))
-    {
-        goto cleanup;
-    }
-
-    strcpy(data->device_id, id->valuestring);
-
-    data->temperature = temperature->valuedouble;
-    data->humidity = humidity->valuedouble;
-    data->battery = battery->valuedouble;
-    data->timestamp = (int64_t)ts;
-
-    valid = true;
-
-    cleanup:
+    Telemetry parsed = {0};
+    const char *reason = validate_fields(root, &parsed);
     cJSON_Delete(root);
+    if (reason != NULL)
+    {
+        return parse_fail(error, reason);
+    }
 
-    return valid;
+    *data = parsed;
+    return true;
 }

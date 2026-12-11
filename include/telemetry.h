@@ -15,7 +15,7 @@ typedef struct {
     int64_t timestamp;
 } Telemetry;
 
-bool telemetry_parse(const char *payload, size_t payload_length, Telemetry *data);
+bool telemetry_parse(const char *payload, size_t payload_length, Telemetry *data, const char **error);
 
 
 #endif

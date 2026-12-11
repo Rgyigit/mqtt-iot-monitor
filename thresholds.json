@@ -1,0 +1,5 @@
+{
+    "temperature_max": 30,
+    "humidity_max": 80,
+    "battery_min": 20
+}
