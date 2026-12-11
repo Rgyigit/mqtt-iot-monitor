@@ -1,0 +1,34 @@
+
+name: Unit Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libcjson-dev
+
+      - name: Build unit tests
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror \
+          -Iinclude tests/*.c \
+          src/alerts.c \
+          src/device_manager.c \
+          src/telemetry.c \
+          -o unit_tests -lcjson -lm
+
+      - name: Run unit tests
+        run: ./unit_tests
