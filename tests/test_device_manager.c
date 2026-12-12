@@ -8,14 +8,21 @@ void test_device_manager(void)
     device_manager_init(&m);
     CHECK("Device manager initialization", m.count == 0);
     Telemetry d = sample_telemetry();
+    d.received_at = (struct timespec){.tv_sec = 100, .tv_nsec = 123};
+    d.received_at_valid = true;
     REQUIRE(device_manager_update(&m, &d));
+    CHECK("Stores local reception time", m.devices[0].received_at_valid &&
+          m.devices[0].received_at.tv_sec == 100 && m.devices[0].received_at.tv_nsec == 123);
     CHECK("Add new device", m.count == 1 &&
           strcmp(m.devices[0].device_id, d.device_id) == 0 &&
           m.devices[0].temperature == d.temperature);
     d.temperature = 26; d.timestamp = 123;
+    d.received_at = (struct timespec){.tv_sec = 105, .tv_nsec = 456};
     REQUIRE(device_manager_update(&m, &d));
     CHECK("Update existing device", m.count == 1 &&
           m.devices[0].temperature == 26 && m.devices[0].timestamp == 123);
+    CHECK("Update refreshes reception time", m.devices[0].received_at_valid &&
+          m.devices[0].received_at.tv_sec == 105 && m.devices[0].received_at.tv_nsec == 456);
     strcpy(d.device_id, "sensor_02");
     REQUIRE(device_manager_update(&m, &d));
     CHECK("Add distinct device", m.count == 2);
@@ -33,6 +40,8 @@ void test_device_manager(void)
         REQUIRE(device_manager_update(&m, &d));
     }
     CHECK("100 distinct devices", m.count == 100 && m.capacity >= 100);
+    CHECK("Reception time survives array growth", m.devices[0].received_at_valid &&
+          m.devices[0].received_at.tv_sec == 105 && m.devices[0].received_at.tv_nsec == 456);
     bool intact = true;
     for (size_t i = 0; i < m.count; ++i) {
         char id[64];

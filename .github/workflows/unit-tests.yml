@@ -19,12 +19,7 @@ jobs:
         run: make clean && make
       - name: Run unit tests
         run: make test
-      - name: Run single-pass demo smoke test
-        shell: bash
-        run: |
-          ./iot_monitor --once > demo-output.txt 2>&1
-          cat demo-output.txt
-          grep -Fx 'Total messages: 6' demo-output.txt
-          grep -Fx 'Valid messages: 3' demo-output.txt
-          grep -Fx 'Invalid messages: 3' demo-output.txt
-          grep -Fx '[INFO] Shutdown complete' demo-output.txt
+      - name: Start local broker
+        run: sudo systemctl start mosquitto
+      - name: Run MQTT smoke test
+        run: bash tests/mqtt_smoke.sh

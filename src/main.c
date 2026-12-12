@@ -1,19 +1,14 @@
-#include <inttypes.h>
-#include <stdint.h>
+#include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
-#include <string.h>
-#include <time.h>
-#include "telemetry.h"
-#include "device_manager.h"
-#include "alerts.h"
-#include "thresholds.h"
+#include <stdlib.h>
+#include <unistd.h>
+#include "mqtt_client.h"
 #include "display.h"
-#include "logger.h"
 #include "keyboard.h"
 
-#define DEMO_INTERVAL_MS 2000u
-#define KEY_POLL_MS 50
+#define KEY_POLL_MS 100
 
 static volatile sig_atomic_t running = 1;
 
@@ -25,225 +20,211 @@ static void signal_handler(int sig)
 
 static void print_usage(const char *program)
 {
-    printf("Usage: %s [-o FILE] [--once] [-h]\n", program);
-    printf("  -o FILE  Start logging to FILE\n");
-    printf("  --once   Process six demo messages and exit\n");
+    printf("Usage: %s [-H HOST] [-P PORT] [-o FILE] [-h]\n",program);
+    printf("  -H HOST  Broker hostname (default: localhost)\n");
+    printf("  -P PORT  Broker port (default: 1883)\n");
+    printf("  -o FILE  Enable logging to FILE\n");
     printf("  -h       Show help\n");
+    printf("\nKeyboard controls:\n");
+    printf("  l        Toggle logging\n");
+    printf("  d        Show device summary\n");
+    printf("  Ctrl+C   Exit\n");
 }
 
-static void handle_key(int key, Logger *logger, const DeviceManager *manager)
+static bool parse_port(const char *text, int *port)
 {
-    switch (key) {
+    if (text == NULL || *text == '\0') return false;
+    for (const char *p = text; *p; ++p)
+    {
+        if (*p < '0' || *p > '9') return false;
+    }
+    errno = 0;
+    char *end = NULL;
+    long value = strtol(text, &end, 10);
+    if (errno != 0 || *end != '\0' || value < 1 || value > 65535) return false;
+    *port = (int)value;
+    return true;
+}
+
+static void handle_key(int key, Monitor *m)
+{
+    if (key != 'l' && key != 'L' && key != 'd' && key != 'D')
+    {
+        return;
+    }
+
+    pthread_mutex_lock(&m->mutex);
+    switch (key) 
+    {
         case 'l':
         case 'L':
-            if (logger_is_enabled(logger))
+            if (logger_is_enabled(&m->logger))
             {
-                logger_close(logger);
+                logger_close(&m->logger);
                 puts("[INFO] Logging disabled");
-            } 
-            else if (logger_enable(logger)) 
+            }
+            else if (logger_enable(&m->logger))
             {
-                printf("[INFO] Logging enabled: %s\n", logger->path);
+                printf("[INFO] Logging enabled: %s\n", m->logger.path);
             }
             break;
         case 'd':
         case 'D':
-            display_device_summary(manager->devices, manager->count);
+            display_device_summary(m->manager.devices, m->manager.count);
             break;
         default:
             break;
     }
+    fflush(stdout);
+    pthread_mutex_unlock(&m->mutex);
 }
-
-/* Demo generator, removed when MQTT becomes active*/
-static bool demo_message(size_t index, char *buffer, size_t capacity)
-{
-    static const char *formats[] = {
-        "{\"device_id\":\"sensor_01\",\"temperature\":24.5,\"humidity\":56.2,\"battery\":85,\"timestamp\":%" PRId64 "}",
-        "{\"device_id\":\"sensor_02\",\"temperature\":34.8,\"humidity\":85,\"battery\":15,\"timestamp\":%" PRId64 "}",
-        "{\"device_id\":\"sensor_01\",\"temperature\":25.3,\"humidity\":58.1,\"battery\":84,\"timestamp\":%" PRId64 "}",
-        "{\"device_id\":\"sensor_03\",\"temperature\":25,\"battery\":90,\"timestamp\":%" PRId64 "}",
-        "{\"device_id\":\"sensor/04\",\"temperature\":24,\"humidity\":50,\"battery\":80,\"timestamp\":%" PRId64 "}"
-    };
-    int written;
-    if (index < sizeof(formats) / sizeof(formats[0]))
-    {
-        time_t now = time(NULL);
-        if (now == (time_t)-1) return false;
-        written = snprintf(buffer, capacity, formats[index], (int64_t)now);
-    } 
-    else 
-    {
-        written = snprintf(buffer, capacity, "%s", "{broken");
-    }
-    return written >= 0 && (size_t)written < capacity;
-}
-
 int main(int argc, char *argv[])
 {
+    const char *host = "localhost";
+    int port = 1883;
     const char *log_path = "monitor.log";
     bool start_logging = false;
-    bool once = false;
-    for (int i = 1; i < argc; ++i) 
+    int opt;
+    while ((opt = getopt(argc, argv, "H:P:o:h")) != -1)
     {
-        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc)
+        switch (opt)
         {
-            log_path = argv[++i];
-            if (log_path[0] == '\0' || log_path[0] == '-')
-            {
-                fprintf(stderr, "[ERROR] -o requires a file path\n");
-                return 1;
-            }
-            start_logging = true;
+            case 'H':
+                if (optarg[0] == '\0' || optarg[0] == '-')
+                {
+                    fputs("[ERROR] Invalid broker hostname\n", stderr);
+                    return EXIT_FAILURE;
+                }
+                host = optarg;
+                break;
+            case 'P':
+                if (!parse_port(optarg, &port))
+                {
+                    fputs("[ERROR] Port must be between 1 and 65535\n", stderr);
+                    return EXIT_FAILURE;
+                }
+                break;
+            case 'o':
+                if (optarg[0] == '\0' || optarg[0] == '-')
+                {
+                    fputs("[ERROR] -o requires a file path\n", stderr);
+                    return EXIT_FAILURE;
+                }
+                log_path = optarg;
+                start_logging = true;
+                break;
+            case 'h':
+                print_usage(argv[0]);
+                return EXIT_SUCCESS;
+            default:
+                print_usage(argv[0]);
+                return EXIT_FAILURE;
         }
-        else if (strcmp(argv[i], "--once") == 0)
-        {
-            once = true;
-        }
-        else if (strcmp(argv[i], "-h") == 0)
-        {
-            print_usage(argv[0]);
-            return 0;
-        }
-        else
-        {
-            fprintf(stderr, "[ERROR] Invalid argument: %s\n", argv[i]);
-            print_usage(argv[0]);
-            return 1;
-        }
+    }
+    if (optind != argc)
+    {
+        fputs("[ERROR] Unexpected positional argument\n", stderr);
+        return EXIT_FAILURE;
     }
 
     struct sigaction action = {0};
     action.sa_handler = signal_handler;
     if (sigemptyset(&action.sa_mask) == -1 || sigaction(SIGINT, &action, NULL) == -1 || sigaction(SIGTERM, &action, NULL) == -1)
     {
-        fprintf(stderr, "[ERROR] Cannot register signal handlers\n");
-        return 1;
+        perror("[ERROR] Cannot register signal handlers");
+        return EXIT_FAILURE;
     }
 
-    const bool interactive = keyboard_is_interactive() && !once;
+    Monitor monitor = {0};
+    if (pthread_mutex_init(&monitor.mutex, NULL) != 0)
+    {
+        fputs("[ERROR] Cannot initialize mutex\n", stderr);
+        return EXIT_FAILURE;
+    }
+    device_manager_init(&monitor.manager);
+    monitor.thresholds = thresholds_load("thresholds.json");
+    monitor.use_color = display_enable_color();
+    logger_init(&monitor.logger, log_path);
+    if (start_logging) (void)logger_enable(&monitor.logger);
+
+    bool interactive = keyboard_is_interactive();
     if (interactive && !keyboard_init())
     {
-        fprintf(stderr, "[ERROR] Cannot initialize keyboard\n");
-        return 1;
+        fputs("[WARNING] Cannot initialize keyboard; running without keyboard controls\n", stderr);
+        interactive = false;
     }
-    const bool use_color = display_enable_color();
-    DeviceManager manager;
-    device_manager_init(&manager);
-    Thresholds thresholds = thresholds_load("thresholds.json");
-    Logger logger;
-    logger_init(&logger, log_path);
-    if (start_logging) (void)logger_enable(&logger);
+    puts("=== MQTT IoT Monitor ===");
+    printf("[INFO] Active alert thresholds\nTemperature max: %.1f C\nHumidity max:    %.1f %%\nBattery min:     %.1f %%\n\n",
+           monitor.thresholds.temperature_max, monitor.thresholds.humidity_max,
+           monitor.thresholds.battery_min);
+    if (logger_is_enabled(&monitor.logger)) printf("[INFO] Logging enabled: %s\n", log_path);
+    else puts("[INFO] Logging disabled");
+    if (interactive) puts("[L] Toggle logging | [D] Device summary | [Ctrl+C] Exit");
+    printf("[INFO] Connecting to %s:%d\n", host, port);
+    fflush(stdout);
 
-    puts("=== MQTT IoT Monitor (Linux demo) ===");
-    printf("[INFO] Active alert thresholds\n");
-    printf("Temperature max: %.1f C\n", thresholds.temperature_max);
-    printf("Humidity max:    %.1f %%\n", thresholds.humidity_max);
-    printf("Battery min:     %.1f %%\n\n", thresholds.battery_min);
-    if (logger_is_enabled(&logger))
+    sigset_t signals, previous_mask;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGINT);
+    sigaddset(&signals, SIGTERM);
+    struct mosquitto *client = NULL;
+    int status = EXIT_SUCCESS;
+    if (pthread_sigmask(SIG_BLOCK, &signals, &previous_mask) != 0)
     {
-        printf("[INFO] Logging enabled: %s\n", logger.path);
-    }
+        fputs("[ERROR] Cannot block shutdown signals\n", stderr);
+        status = EXIT_FAILURE;
+    } 
     else
     {
-        puts("[INFO] Logging disabled");
-    }
-    if (interactive)
-    {
-        puts("[L] Toggle logging | [D] Device summary | [Ctrl+C] Exit\n");
-    }
-    else
-    {
-        puts("[INFO] Single-pass demo mode\n");
-    }
-
-    size_t message_count = 0;
-    size_t valid_count = 0;
-    size_t invalid_count = 0;
-    const size_t demo_count = 6;
-
-    while (running && (interactive || message_count < demo_count))
-    {
-        char payload[256];
-        if (!demo_message(message_count % demo_count, payload, sizeof(payload)))
+        if (running)
         {
-            fprintf(stderr, "[ERROR] Cannot generate demo message\n");
+            client = mqtt_client_start(&monitor, host, port);
+            if (client == NULL) status = EXIT_FAILURE;
+        }
+        if (pthread_sigmask(SIG_SETMASK, &previous_mask, NULL) != 0)
+        {
+            fputs("[ERROR] Cannot restore signal mask\n", stderr);
+            status = EXIT_FAILURE;
+        }
+    }
+    while (client != NULL && running && status == EXIT_SUCCESS)
+    {
+        pthread_mutex_lock(&monitor.mutex);
+        bool failed = monitor.failed;
+        pthread_mutex_unlock(&monitor.mutex);
+        if(failed)
+        {
+            status = EXIT_FAILURE;
             break;
         }
-        ++message_count;
-
-        Telemetry data;
-        const char *error = NULL;
-        if (!telemetry_parse(payload, strlen(payload), &data, &error))
+        if(interactive)
         {
-            fprintf(stderr, "[ERROR] Message %zu: %s\n", message_count,
-                    error != NULL ? error : "Invalid telemetry");
-            ++invalid_count;
+            int key = keyboard_poll(KEY_POLL_MS);
+            if (key == KEYBOARD_CLOSED)
+            {
+                keyboard_close();
+                interactive = false;
+            } 
+            else if (running && key >= 0)
+            {
+                handle_key(key, &monitor);
+            }
         }
         else
         {
-            ++valid_count;
-            if (!device_manager_update(&manager, &data))
-            {
-                fprintf(stderr, "[ERROR] Device update failed: %s\n", data.device_id);
-            }
-            display_telemetry(&data);
-            logger_telemetry(&logger, &data);
-            Alert alerts[MAX_ALERTS];
-            size_t alert_count = alerts_check(&data, &thresholds, alerts);
-            for (size_t j = 0; j < alert_count; ++j)
-            {
-                display_alert(&data, alerts[j].type, use_color);
-                logger_alert(&logger, &data, alerts[j].type);
-            }
-        }
-        fflush(stdout);
-
-        if (interactive && running)
-        {
-            struct timespec start, now;
-            if (clock_gettime(CLOCK_MONOTONIC, &start) == -1)
-            {
-                perror("[ERROR] Cannot read monotonic clock");
-                break;
-            }
-            int64_t elapsed_ms = 0;
-            while (running && elapsed_ms < DEMO_INTERVAL_MS)
-            {
-                int64_t remaining = DEMO_INTERVAL_MS - elapsed_ms;
-                int timeout = remaining < KEY_POLL_MS ? (int)remaining : KEY_POLL_MS;
-                int key = keyboard_poll(timeout);
-                if (key == KEYBOARD_CLOSED)
-                {
-                    running = 0;
-                    break;
-                }
-                if (running && key >= 0)
-                {
-                    handle_key(key, &logger, &manager);
-                    fflush(stdout);
-                }
-                if (clock_gettime(CLOCK_MONOTONIC, &now) == -1)
-                {
-                    perror("[ERROR] Cannot read monotonic clock");
-                    running = 0;
-                    break;
-                }
-                elapsed_ms = (now.tv_sec - start.tv_sec) * INT64_C(1000) + (now.tv_nsec - start.tv_nsec) / INT64_C(1000000);
-            }
+            (void)poll(NULL, 0, KEY_POLL_MS);
         }
     }
 
-    keyboard_close();
+    mqtt_client_stop(client);
+    if (monitor.failed) status = EXIT_FAILURE;
     puts("\n[INFO] Shutting down...");
-    display_device_summary(manager.devices, manager.count);
-    printf("Total messages: %zu\n", message_count);
-    printf("Valid messages: %zu\n", valid_count);
-    printf("Invalid messages: %zu\n", invalid_count);
-    printf("Capacity: %zu\n", manager.capacity);
-
-    logger_close(&logger);
-    device_manager_free(&manager);
+    display_device_summary(monitor.manager.devices, monitor.manager.count);
+    printf("Total messages: %zu\nValid messages: %zu\nInvalid messages: %zu\nCapacity: %zu\n", monitor.message_count, monitor.valid_count, monitor.invalid_count, monitor.manager.capacity);
+    logger_close(&monitor.logger);
+    device_manager_free(&monitor.manager);
+    keyboard_close();
+    pthread_mutex_destroy(&monitor.mutex);
     puts("[INFO] Shutdown complete");
-    return 0;
+    return status;
 }

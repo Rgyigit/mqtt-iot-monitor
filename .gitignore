@@ -1,23 +1,20 @@
-# Compiled files
+# Build artifacts
 *.o
 *.exe
 *.out
-iot_monitor
-build/
-
-*.log
-
-.vscode/
-
-__pycache__/
-.venv/
-venv/
-
-unit_tests
-unit_tests.exe
-
 /iot_monitor
 /unit_tests
-.log
+/build/
 
+# Logs
+*.log
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Editor and environment
+.vscode/
 .env

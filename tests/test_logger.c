@@ -40,6 +40,7 @@ void test_logger(void)
     read_log(path,buffer,sizeof(buffer));
     CHECK("Alert logged", strstr(buffer,"ALERT: sensor_01 - HIGH_TEMPERATURE") != NULL);
     CHECK("No ANSI escape codes in log", strchr(buffer, '\033') == NULL);
+    CHECK("Elapsed time not written to log", strstr(buffer, "Last message:") == NULL);
     strcpy(before,buffer);
     logger_close(&logger);
     CHECK("Close disables logging", !logger_is_enabled(&logger));

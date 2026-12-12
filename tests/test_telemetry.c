@@ -27,6 +27,7 @@ void test_telemetry(void)
           strcmp(data.device_id, "sensor_01") == 0 && data.temperature == 24.5 &&
           data.humidity == 56.2 && data.battery == 85 && data.timestamp == 123);
     CHECK("Successful parse clears error", error == NULL);
+    CHECK("JSON parse leaves local reception time unset", !data.received_at_valid);
     CHECK("Optional NULL error pointer", telemetry_parse(VALID, strlen(VALID), &data, NULL));
     CHECK("Allowed device ID characters", telemetry_parse(WITH_ID("Az09_-"), strlen(WITH_ID("Az09_-")), &data, NULL));
     reject("Empty device ID", WITH_ID(""), "Invalid device ID");
@@ -75,4 +76,21 @@ void test_telemetry(void)
     data = sample_telemetry();
     CHECK("Invalid parse leaves previous output unchanged", !telemetry_parse("{broken", 7, &data, NULL) &&
           strcmp(data.device_id, "sensor_01") == 0 && data.temperature == 24.5 && data.humidity == 56.2 && data.battery == 85 && data.timestamp == 0);
+
+    puts("\n--- Elapsed Time Tests ---");
+    struct timespec now = {.tv_sec = 105, .tv_nsec = 100000000};
+    CHECK("Unknown reception time", telemetry_elapsed_seconds(&data, &now) == -1);
+    data.received_at_valid = true;
+    data.received_at = (struct timespec){.tv_sec = 100, .tv_nsec = 100000000};
+    CHECK("Five seconds elapsed", telemetry_elapsed_seconds(&data, &now) == 5);
+    data.received_at.tv_nsec = 900000000;
+    CHECK("Fractional seconds rounded down", telemetry_elapsed_seconds(&data, &now) == 4);
+    now = data.received_at;
+    CHECK("Fresh message has zero elapsed seconds", telemetry_elapsed_seconds(&data, &now) == 0);
+    now.tv_nsec -= 1;
+    CHECK("Earlier clock reading handled", telemetry_elapsed_seconds(&data, &now) == -1);
+    now.tv_sec += 10;
+    now.tv_nsec = data.received_at.tv_nsec;
+    data.timestamp = 9007199254740991LL;
+    CHECK("Elapsed time independent of sensor timestamp", telemetry_elapsed_seconds(&data, &now) == 10);
 }

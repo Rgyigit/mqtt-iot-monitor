@@ -3,6 +3,8 @@
 #include <string.h>
 #include <math.h>
 
+#define MAX_SAFE_JSON_INTEGER 9007199254740991.0
+
 static bool parse_fail(const char **error, const char *message)
 {
     if (error != NULL)
@@ -39,7 +41,8 @@ static bool contains_escaped_nul(const char *payload, size_t length)
 {
     const char pattern[] = "\\u0000";
     const size_t n = sizeof(pattern) - 1;
-    if (length < n) {
+    if (length < n)
+    {
         return false;
     }
     for (size_t i = 0; i <= length - n; ++i) {
@@ -52,8 +55,10 @@ static bool contains_escaped_nul(const char *payload, size_t length)
 
 static bool only_json_whitespace(const char *p, const char *end)
 {
-    for (; p < end; ++p) {
-        if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+    for (; p < end; ++p)
+    {
+        if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
+        {
             return false;
         }
     }
@@ -88,7 +93,7 @@ static const char *validate_fields(const cJSON *root, Telemetry *parsed)
     if (timestamp == NULL) return "Missing field: timestamp";
     if (!cJSON_IsNumber(timestamp)) return "Invalid type: timestamp";
     double ts = timestamp->valuedouble;
-    if (!isfinite(ts) || ts < 0.0 || ts > 9007199254740991.0 || trunc(ts) != ts) return "Timestamp out of range or not an integer";
+    if (!isfinite(ts) || ts < 0.0 || ts > MAX_SAFE_JSON_INTEGER || trunc(ts) != ts) return "Timestamp out of range or not an integer";
 
     memcpy(parsed->device_id, id->valuestring, strlen(id->valuestring) + 1);
     parsed->temperature = temperature->valuedouble;
@@ -144,4 +149,13 @@ bool telemetry_parse(const char *payload, size_t payload_length, Telemetry *data
 
     *data = parsed;
     return true;
+}
+
+double telemetry_elapsed_seconds(const Telemetry *data, const struct timespec *now)
+{
+    if (!data->received_at_valid) return -1;
+
+    double seconds = difftime(now->tv_sec, data->received_at.tv_sec);
+    if (now->tv_nsec < data->received_at.tv_nsec) seconds -= 1;
+    return seconds >= 0 ? seconds : -1;
 }
