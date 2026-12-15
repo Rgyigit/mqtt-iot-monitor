@@ -52,7 +52,6 @@ void display_write_alert(FILE *stream, const Telemetry *data, const char *alert_
 void display_write_telemetry(FILE *stream, const Telemetry *data)
 {
     write_telemetry_fields(stream, data);
-    fputc('\n', stream);
 }
 
 void display_alert(const Telemetry *data, const char *alert_name, bool use_color)

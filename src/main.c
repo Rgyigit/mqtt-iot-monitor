@@ -163,29 +163,26 @@ int main(int argc, char *argv[])
     printf("[INFO] Connecting to %s:%d\n", host, port);
     fflush(stdout);
 
-    sigset_t signals, previous_mask;
-    sigemptyset(&signals);
-    sigaddset(&signals, SIGINT);
-    sigaddset(&signals, SIGTERM);
     struct mosquitto *client = NULL;
     int status = EXIT_SUCCESS;
-    if (pthread_sigmask(SIG_BLOCK, &signals, &previous_mask) != 0)
+
+    while (running && client == NULL)
     {
-        fputs("[ERROR] Cannot block shutdown signals\n", stderr);
-        status = EXIT_FAILURE;
-    } 
-    else
-    {
-        if (running)
+        bool retryable = false;
+        client = mqtt_client_start(&monitor, host, port, &retryable);
+
+        if (client != NULL || !running)
         {
-            client = mqtt_client_start(&monitor, host, port);
-            if (client == NULL) status = EXIT_FAILURE;
+            break;
         }
-        if (pthread_sigmask(SIG_SETMASK, &previous_mask, NULL) != 0)
+
+        if (!retryable)
         {
-            fputs("[ERROR] Cannot restore signal mask\n", stderr);
             status = EXIT_FAILURE;
+            break;
         }
+
+        (void)poll(NULL, 0, 1000);
     }
     while (client != NULL && running && status == EXIT_SUCCESS)
     {
@@ -220,7 +217,8 @@ int main(int argc, char *argv[])
     if (monitor.failed) status = EXIT_FAILURE;
     puts("\n[INFO] Shutting down...");
     display_device_summary(monitor.manager.devices, monitor.manager.count);
-    printf("Total messages: %zu\nValid messages: %zu\nInvalid messages: %zu\nCapacity: %zu\n", monitor.message_count, monitor.valid_count, monitor.invalid_count, monitor.manager.capacity);
+    printf("Total messages: %zu\n" "Valid messages: %zu\n" "Invalid messages: %zu\n", 
+        monitor.message_count, monitor.valid_count, monitor.invalid_count);    
     logger_close(&monitor.logger);
     device_manager_free(&monitor.manager);
     keyboard_close();

@@ -16,5 +16,6 @@ void logger_close(Logger *logger);
 bool logger_is_enabled(const Logger *logger);
 void logger_telemetry(Logger *logger, const Telemetry *data);
 void logger_alert(Logger *logger, const Telemetry *data, const char *alert_name);
+void logger_rejected(Logger *logger, const char *topic, const char *reason);
 
 #endif

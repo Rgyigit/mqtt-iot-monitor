@@ -63,13 +63,19 @@ grep -Fx 'Valid messages: 2' "$work/output"
 grep -Fx 'Invalid messages: 2' "$work/output"
 grep -Fx 'Total devices: 2' "$work/output"
 
-if [[ $(grep -Ec '^Last message: [0-9]+ s ago$' "$work/output") -ne 2 ]]; then
+if [[ $(grep -Ec '^Last message: [0-9]+ (s|seconds) ago$' "$work/output") -ne 2 ]]; then
     echo 'Missing elapsed time in device summary' >&2
     exit 1
 fi
 grep -Fx '[INFO] Shutdown complete' "$work/output"
 grep -F 'Device: sensor_smoke_01' "$work/monitor.log"
 grep -F 'LOW_BATTERY' "$work/monitor.log"
+grep -F 'REJECTED: topic=iot/devices/sensor_smoke_01/telemetry | reason=Invalid JSON syntax' "$work/monitor.log"
+grep -F 'REJECTED: topic=iot/devices/sensor_smoke_wrong/telemetry | reason=Device ID does not match telemetry topic' "$work/monitor.log"
+if [[ $(grep -c 'REJECTED: topic=' "$work/monitor.log") -ne 2 ]]; then
+    echo 'Expected exactly two rejected message records' >&2
+    exit 1
+fi
 if grep -q $'\033' "$work/monitor.log"; then
     echo 'Unexpected ANSI escape sequence in log' >&2
     exit 1

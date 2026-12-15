@@ -22,7 +22,7 @@ typedef struct {
     size_t invalid_count;
 } Monitor;
 
-struct mosquitto *mqtt_client_start(Monitor *monitor, const char *host, int port);
+struct mosquitto *mqtt_client_start(Monitor *monitor, const char *host, int port, bool *retryable);
 void mqtt_client_stop(struct mosquitto *client);
 
 #endif

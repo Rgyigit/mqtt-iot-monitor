@@ -2,10 +2,11 @@
 #include "alerts.h"
 #include "display.h"
 #include "telemetry.h"
-#include <inttypes.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <cjson/cJSON.h>
+#include <signal.h>
 
 static bool topic_matches(const char *topic, const char *id)
 {
@@ -103,7 +104,7 @@ static void on_disconnect(struct mosquitto *client, void *userdata, int rc)
     }
     else
     {
-        fprintf(stderr, "[WARNING] MQTT connection lost: %s. Reconnecting...\n", mosquitto_strerror(rc));
+        fprintf(stderr, "[WARNING] MQTT connection lost: %s | Reconnecting...\n", mosquitto_strerror(rc));
     }
     fflush(stdout);
     pthread_mutex_unlock(&m->mutex);
@@ -116,8 +117,8 @@ static void on_message(struct mosquitto *client, void *userdata, const struct mo
     bool received_at_valid = clock_gettime(CLOCK_MONOTONIC, &received_at) == 0;
     Telemetry data;
     const char *error = NULL;
-    bool valid = message != NULL && message->payloadlen > 0 &&
-        telemetry_parse(message->payload, (size_t)message->payloadlen, &data, &error);
+    bool valid = message != NULL && message->payloadlen > 0 && telemetry_parse(message->payload, (size_t)message->payloadlen, &data, &error);
+    
     if(valid && !topic_matches(message->topic, data.device_id))
     {
         valid = false;
@@ -129,14 +130,16 @@ static void on_message(struct mosquitto *client, void *userdata, const struct mo
     if (!valid)
     {
         ++m->invalid_count;
-        fprintf(stderr, "[ERROR] Message %zu: %s\n", m->message_count,
-                error != NULL ? error : "Invalid or empty payload");
+        const char *reason = error != NULL ? error : "Invalid or empty payload";
+        fprintf(stderr, "[ERROR] Message %zu: %s\n", m->message_count, reason);
+        logger_rejected(&m->logger, message != NULL ? message->topic : NULL, reason);
     }
     else
     {
         ++m->valid_count;
         data.received_at = received_at;
         data.received_at_valid = received_at_valid;
+
         if (!received_at_valid)
         {
             fputs("[WARNING] Cannot record message reception time\n", stderr);
@@ -149,20 +152,24 @@ static void on_message(struct mosquitto *client, void *userdata, const struct mo
         logger_telemetry(&m->logger, &data);
         Alert alerts[MAX_ALERTS];
         size_t count = alerts_check(&data, &m->thresholds, alerts);
+
         for (size_t i = 0; i < count; ++i)
         {
             display_alert(&data, alerts[i].type, m->use_color);
             logger_alert(&m->logger, &data, alerts[i].type);
             publish_alert(client, &data, &alerts[i]);
         }
+        putchar('\n');
     }
     fflush(stdout);
     pthread_mutex_unlock(&m->mutex);
 }
 
-struct mosquitto *mqtt_client_start(Monitor *monitor, const char *host, int port)
+struct mosquitto *mqtt_client_start(Monitor *monitor, const char *host, int port, bool *retryable)
 {
+    *retryable = false;
     int rc = mosquitto_lib_init();
+
     if (rc != MOSQ_ERR_SUCCESS)
     {
         fprintf(stderr, "[ERROR] MQTT library initialization: %s\n", mosquitto_strerror(rc));
@@ -180,13 +187,57 @@ struct mosquitto *mqtt_client_start(Monitor *monitor, const char *host, int port
     mosquitto_subscribe_callback_set(client, on_subscribe);
     mosquitto_message_callback_set(client, on_message);
     rc = mosquitto_reconnect_delay_set(client, 1, 5, true);
-    if (rc == MOSQ_ERR_SUCCESS) rc = mosquitto_connect_async(client, host, port, 30);
-    if (rc == MOSQ_ERR_SUCCESS) rc = mosquitto_loop_start(client);
+    
+    if (rc == MOSQ_ERR_SUCCESS)
+    {
+        rc = mosquitto_connect(client, host, port, 30);
+        int connect_errno = errno;
+        
+        if (rc == MOSQ_ERR_ERRNO &&
+            (connect_errno == ECONNREFUSED || connect_errno == ETIMEDOUT ||
+             connect_errno == EHOSTUNREACH || connect_errno == ENETUNREACH ||
+             connect_errno == ECONNRESET || connect_errno == EAGAIN ||
+             connect_errno == EINTR))
+        {
+            *retryable = true;
+            fprintf(stderr, "[WARNING] Initial MQTT connection failed: %s | Retrying...\n",
+                    strerror(connect_errno));
+        }
+    }
     if (rc != MOSQ_ERR_SUCCESS)
     {
-        fprintf(stderr, "[ERROR] MQTT startup: %s\n", mosquitto_strerror(rc));
+        if (!*retryable)
+        {
+            fprintf(stderr, "[ERROR] MQTT startup: %s\n", mosquitto_strerror(rc));
+        }
         mosquitto_destroy(client);
         mosquitto_lib_cleanup();
+        return NULL;
+    }
+
+    sigset_t signals, previous_mask;
+    if (sigemptyset(&signals) == -1 || sigaddset(&signals, SIGINT) == -1 ||
+        sigaddset(&signals, SIGTERM) == -1 ||
+        pthread_sigmask(SIG_BLOCK, &signals, &previous_mask) != 0)
+    {
+        fputs("[ERROR] Cannot block shutdown signals\n", stderr);
+        mosquitto_destroy(client);
+        mosquitto_lib_cleanup();
+        return NULL;
+    }
+    rc = mosquitto_loop_start(client);
+    int mask_result = pthread_sigmask(SIG_SETMASK, &previous_mask, NULL);
+    if (rc != MOSQ_ERR_SUCCESS)
+    {
+        fprintf(stderr, "[ERROR] MQTT network loop: %s\n", mosquitto_strerror(rc));
+        mosquitto_destroy(client);
+        mosquitto_lib_cleanup();
+        return NULL;
+    }
+    if (mask_result != 0)
+    {
+        fputs("[ERROR] Cannot restore signal mask\n", stderr);
+        mqtt_client_stop(client);
         return NULL;
     }
     return client;
